@@ -1,0 +1,74 @@
+name: Build Tesla-P4CAN-Ultra C6 Firmware
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-c6:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout 源码
+        uses: actions/checkout@v4
+        with:
+          repository: lipanlp/Tesla-P4CAN-Ultra
+          ref: main
+
+      - name: 安装 Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.6.0
+
+      - name: 安装 ESP32 core 3.3.12
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+          arduino-cli core list
+
+      - name: 生成内嵌中文界面的工程目录
+        id: prep
+        run: |
+          SKETCH=$(python3 tools/prepare_chinese_build.py \
+            --project "$GITHUB_WORKSPACE" \
+            --destination "$GITHUB_WORKSPACE/build_variants/work" \
+            --output-root "$GITHUB_WORKSPACE/build_variants")
+          echo "sketch=$SKETCH" >> "$GITHUB_OUTPUT"
+          echo "工程目录: $SKETCH"
+
+      - name: 编译 C6 版固件（官方默认 ESP-Hosted，32MB / REV3.X）
+        run: |
+          FQBN="esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio"
+          mkdir -p "$GITHUB_WORKSPACE/firmware-out"
+          arduino-cli compile \
+            --fqbn "$FQBN" \
+            --build-path "$GITHUB_WORKSPACE/build_variants/build" \
+            --output-dir "$GITHUB_WORKSPACE/firmware-out" \
+            "${{ steps.prep.outputs.sketch }}"
+
+      - name: 定位并重命名 OTA 固件
+        id: fw
+        run: |
+          cd "$GITHUB_WORKSPACE/firmware-out"
+          echo "=== 编译产物 ==="
+          ls -lh
+          BIN=$(find . -maxdepth 1 -name "*.ino.bin" | head -1)
+          if [ -z "$BIN" ]; then
+            echo "错误：未找到 .ino.bin 编译产物" >&2
+            exit 1
+          fi
+          mv "$BIN" Tesla-P4CAN-Ultra-v3.47.0-zhCN-C6-OTA.bin
+          echo "path=$GITHUB_WORKSPACE/firmware-out/Tesla-P4CAN-Ultra-v3.47.0-zhCN-C6-OTA.bin" >> "$GITHUB_OUTPUT"
+          echo "=== OTA 固件 ==="
+          ls -lh Tesla-P4CAN-Ultra-v3.47.0-zhCN-C6-OTA.bin
+          echo "=== SHA256 ==="
+          shasum -a 256 Tesla-P4CAN-Ultra-v3.47.0-zhCN-C6-OTA.bin
+
+      - name: 上传固件产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tesla-P4CAN-Ultra-C6-OTA
+          path: ${{ steps.fw.outputs.path }}
+          retention-days: 90
+          if-no-files-found: error
